@@ -39,4 +39,5 @@ jobs:
           }
           main().catch(e=>{console.error(e);process.exitCode=1;});
           EOF
-          npx --yes tsx benchmark.ts
+          npx tsc benchmark.ts --target ES2022 --module commonjs --moduleResolution node --esModuleInterop --skipLibCheck --outDir .benchmark-build
+          node .benchmark-build/benchmark.js
