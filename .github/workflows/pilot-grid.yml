@@ -1,0 +1,72 @@
+name: Konya 5x5 pilot
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/pilot-grid.yml'
+permissions:
+  contents: read
+jobs:
+  pilot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      DATABASE_URL: file:./pilot.db
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npx prisma db push --skip-generate
+      - name: Pilot grid
+        shell: bash
+        run: |
+          cat > pilot.ts <<'EOF'
+          import { chromium } from 'playwright';
+          import { scrapeGMB } from './src/lib/scraper';
+          import { writeFileSync } from 'node:fs';
+          async function main() {
+            const browser = await chromium.launch({headless:true});
+            const start = performance.now();
+            const rows: any[] = [];
+            const keyword = 'Konya halı yıkama';
+            const centerLat = 37.8713, centerLng = 32.4846;
+            const save = () => writeFileSync('pilot-results.json', JSON.stringify({keyword, grid:5, halfWidthKm:5, elapsedSeconds:(performance.now()-start)/1000, rows},null,2));
+            try {
+              outer: for(let y=0;y<5;y++) for(let x=0;x<5;x++) {
+                const lat = centerLat+(2-y)*2.5/111.32;
+                const lng = centerLng+(x-2)*2.5/(111.32*Math.cos(centerLat*Math.PI/180));
+                const context = await browser.newContext();
+                const page = await context.newPage();
+                const t = performance.now();
+                try {
+                  const result = await scrapeGMB(page,keyword,lat,lng);
+                  const entries = result.slice(0,20).map(r=>({name:r.name,rank:r.rank,cid:r.cid,placeId:r.placeId}));
+                  rows.push({x,y,lat,lng,seconds:(performance.now()-t)/1000,count:entries.length,entries});
+                  console.log(JSON.stringify(rows[rows.length-1]));
+                  save();
+                  if(!entries.length) { console.error('Empty response; stopping pilot rather than retrying'); break outer; }
+                } catch(e) {
+                  rows.push({x,y,lat,lng,seconds:(performance.now()-t)/1000,error:String(e)});
+                  save();
+                  console.error(e);
+                  break outer;
+                } finally { await context.close(); }
+              }
+            } finally { await browser.close(); save(); }
+            console.log(JSON.stringify({attempted:rows.length,successful:rows.filter(r=>r.count>0).length,elapsedSeconds:(performance.now()-start)/1000}));
+            if(rows.length!==25 || rows.some(r=>!r.count)) process.exitCode=1;
+          }
+          main().catch(e=>{console.error(e);process.exitCode=1;});
+          EOF
+          npx tsc pilot.ts --target ES2022 --module commonjs --moduleResolution node --esModuleInterop --skipLibCheck --outDir .pilot-build
+          node .pilot-build/pilot.js
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: konya-pilot-results
+          path: pilot-results.json
+          retention-days: 7
