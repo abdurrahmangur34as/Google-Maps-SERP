@@ -1,0 +1,42 @@
+name: Single point benchmark
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/single-point-benchmark.yml'
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      DATABASE_URL: file:./benchmark.db
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npx prisma db push --skip-generate
+      - name: Measure one lookup
+        shell: bash
+        run: |
+          cat > benchmark.ts <<'EOF'
+          import { chromium } from 'playwright';
+          import { scrapeGMB } from './src/lib/scraper';
+          async function main() {
+            const browser = await chromium.launch({headless:true});
+            try {
+              const page = await browser.newPage();
+              const start = performance.now();
+              const result = await scrapeGMB(page, 'Konya halı yıkama', 37.8713, 32.4846);
+              console.log(JSON.stringify({seconds:(performance.now()-start)/1000,count:result.length,top:result.slice(0,5).map(x=>({name:x.name,rank:x.rank}))}));
+              if (!result.length) throw new Error('No results returned');
+            } finally { await browser.close(); }
+          }
+          main().catch(e=>{console.error(e);process.exitCode=1;});
+          EOF
+          npx --yes tsx benchmark.ts
